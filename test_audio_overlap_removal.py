@@ -37,7 +37,6 @@ from audio_overlap_removal.cancellation import (
     _complex_reference_cancel,
     _estimate_complex_transfer,
     _estimate_gain_envelope,
-    _static_transfer,
 )
 from audio_overlap_removal.cli import _build_parser, _run_cli
 from audio_overlap_removal.fingerprint import (
@@ -1707,26 +1706,36 @@ class AudioOverlapRemovalTests(unittest.TestCase):
             noise(0.1),
         ).astype(np.float32)
         target = noise(0.2)
-        mixture_mid = target + 0.8 * reference_mid
-        mixture_side = 0.25 * reference_side + noise(0.005)
-        gain = np.full(frames, 0.25, dtype=np.float32)
-        for center_strength in (0.0, 0.5, 1.0):
-            with self.subTest(center_strength=center_strength):
-                output, _, _ = _complex_reference_cancel(
-                    mixture_mid, mixture_side, reference_mid, reference_side, gain,
-                    cleanup_strength=0.0, center_strength=center_strength, sr=sr,
-                )
-                basis = np.column_stack([target[sr:-sr], reference_mid[sr:-sr]])
-                coefficients, *_ = np.linalg.lstsq(basis, output[sr:-sr], rcond=None)
-                # The media's Mid gain is 0.8, not bounded by 1.5 * 0.25.
-                self.assertLess(abs(coefficients[1]), 0.04)
-                self.assertGreater(coefficients[0], 0.95)
-                self.assertLess(np.sqrt(np.mean((output[sr:-sr] - target[sr:-sr]) ** 2)), 0.03)
-
-    def test_static_shape_keeps_the_effective_gain_bounded(self) -> None:
-        reference = np.ones((8, 30), dtype=np.complex64)
-        shape = _static_transfer(100.0 * reference, reference, max_magnitude=6.0)
-        self.assertLessEqual(float(np.max(np.abs(0.25 * shape))), 1.5 + 1e-6)
+        # Real envelopes spike to the 1.5 clip where the reference is quiet
+        # and the gain estimate is noise; that spike must not cap the rest.
+        quiet = slice(6 * sr, int(6.5 * sr))
+        spiked_reference_mid = reference_mid.copy()
+        spiked_reference_side = reference_side.copy()
+        spiked_reference_mid[quiet] *= 0.01
+        spiked_reference_side[quiet] *= 0.01
+        spiked_gain = np.full(frames, 0.25, dtype=np.float32)
+        spiked_gain[quiet] = 1.5
+        cases = {
+            "steady": (reference_mid, reference_side, np.full(frames, 0.25, dtype=np.float32)),
+            "spike": (spiked_reference_mid, spiked_reference_side, spiked_gain),
+        }
+        side_noise = noise(0.005)
+        for case, (ref_mid, ref_side, gain) in cases.items():
+            mixture_mid = target + 0.8 * ref_mid
+            mixture_side = 0.25 * ref_side + side_noise
+            for center_strength in (0.0, 0.5, 1.0):
+                with self.subTest(case=case, center_strength=center_strength):
+                    output, _, _ = _complex_reference_cancel(
+                        mixture_mid, mixture_side, ref_mid, ref_side, gain,
+                        cleanup_strength=0.0, center_strength=center_strength, sr=sr,
+                    )
+                    basis = np.column_stack([target[sr:-sr], ref_mid[sr:-sr]])
+                    coefficients, *_ = np.linalg.lstsq(basis, output[sr:-sr], rcond=None)
+                    # The media's Mid gain is 0.8, not bounded by 1.5 * 0.25.
+                    self.assertLess(abs(coefficients[1]), 0.04)
+                    self.assertGreater(coefficients[0], 0.95)
+                    error = output[sr:-sr] - target[sr:-sr]
+                    self.assertLess(np.sqrt(np.mean(error**2)), 0.03)
 
     def test_dual_mono_reference_uses_mid_control_and_preserves_host_side(self) -> None:
         sr = 8_000
@@ -2295,7 +2304,7 @@ class OffsetRecoveryIntegrationTests(unittest.TestCase):
         with patch(
             "audio_overlap_removal.pipeline._decode_mono_low",
             side_effect=RuntimeError("simulated probe decode failure"),
-        ), self.assertLogs("audio_overlap_removal.pipeline", level="ERROR"):
+        ), self.assertLogs("audio_overlap_removal.pipeline", level="WARNING"):
             written, mixture, target = self.run_pipeline(self.true_offset, momentum=True)
         self.assert_reference_removed(written, mixture, target)
         self.assertEqual(len(written), len(mixture))

@@ -3,12 +3,15 @@
 ## Unreleased
 
 - Correct the centered-media fallback's gain limit: its static shape is
-  relative to the Side envelope, so the 1.5 limit now bounds the effective
-  gain instead of clipping louder Mid content at 1.5 times the Side gain.
+  relative to the Side envelope, so the 1.5 limit now bounds their product
+  frame by frame instead of clipping louder Mid content at 1.5 times the Side
+  gain.
 - Use Mid control for exactly duplicated stereo channels, which otherwise
   have no usable Side and can leave the reference entirely untouched.
-- Let failed first-pass offset probes fall back to neighbouring/segment
-  priors, and interpolate missing offsets by timestamp for short final chunks.
+- A failed first-pass offset probe is logged as a warning and the chunk falls
+  back to the neighbouring/segment priors instead of ending the run.
+- Interpolate a missing chunk offset by time rather than chunk index, so a
+  short final chunk no longer skews the chunks interpolated towards it.
 - Skip spectral model estimation on scalar cancellation and avoid temporary
   arrays when smoothing complex spectra.
 

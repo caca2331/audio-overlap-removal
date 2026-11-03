@@ -270,11 +270,13 @@ def _momentum_offsets(
             return _measure_chunk_offset(mixture_path, reference_path, chunk)
         except (RuntimeError, ValueError):
             # This is only a prior. A damaged probe window must not prevent
-            # the native-rate pass from trying the segment/neighbour prior.
-            logger.exception(
+            # the native-rate pass from trying the segment/neighbour prior,
+            # and the chunk is not passed through, so this is no ERROR.
+            logger.warning(
                 "Offset probe %.2f-%.2fs failed; using the remaining alignment priors.",
                 chunk.position,
                 chunk.position + chunk.core_duration,
+                exc_info=True,
             )
             return None
 

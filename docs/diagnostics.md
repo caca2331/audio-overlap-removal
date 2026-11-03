@@ -86,7 +86,7 @@ logger = logging.getLogger(__name__)   # audio_overlap_removal.pipeline 等
 | --- | --- |
 | `INFO` | 原有全部 `print`：扫描开始、seed、每段 match 摘要、每块一行摘要、写出汇总 |
 | `DEBUG` | 每块完整诊断字典（含重试半径、coverage deficit、momentum 复测结果）、锚点逐点 `(time, offset, score)`、每条 FFmpeg 命令行 |
-| `WARNING` | 低置信透传区间汇总、多声道下混提示、FFmpeg stderr 尾巴 |
+| `WARNING` | 低置信透传区间汇总、多声道下混提示、FFmpeg stderr 尾巴；第一遍 offset 探针异常（附 traceback，该块改用分段与邻块先验，照常消除，不透传） |
 | `ERROR` | 块级异常（FFmpeg 失败、数值异常）后回落透传，附 traceback；该块在 result 里是 `low-confidence` 并带 `error_passthrough` |
 
 fingerprint 索引规模与每段 match 摘要一样是 INFO。
@@ -190,10 +190,14 @@ JSONL 的唯一优势是中断可见，而这条职责已由日志承担且做�
 
       "alignment_score": 0.874,
       "gain_p05": 0.61, "gain_median": 0.68, "gain_p95": 0.74,
+      // 下面带 side 的键只在 Side 控制路径上名副其实。走 Mid 控制的块
+      // （任一输入是 mono，或任一输入在该块内左右逐样本相同）：
+      // side_corr_median 实为 Mid 相关，side_residual_ratio 固定写 1.0，
+      // 不是“Side 没消掉”，且没有下面四个分频带键
       "side_corr_median": 0.55, "foreground_guard": 0.31,
       "side_residual_ratio": 0.42, "cleanup_output_ratio": 0.63,
       // 清理前的 Side 残留分频带幅度比：高频不消是流媒体编解码的损伤，
-      // 低频不消才是模型的问题；只有 stereo 路径才有这四个键
+      // 低频不消才是模型的问题
       "side_residual_ratio_0_1k": 0.30, "side_residual_ratio_1k_4k": 0.42,
       "side_residual_ratio_4k_8k": 0.58, "side_residual_ratio_8k_up": 0.65,
       "control_reduction_db": 8.4,         // 消得越多越正

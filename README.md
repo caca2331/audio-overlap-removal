@@ -458,7 +458,8 @@ extrapolates from actual index bytes per window and asserts an upper bound.
 - The mono path has no safe Side control signal and is therefore more
   conservative than stereo;
 - The case where both files are stereo but the background was downmixed to
-  mono before mixing is not detected separately;
+  mono before mixing is not detected separately, unless the mixture's own
+  left and right channels are exactly identical (see the channel table above);
 - Aggressive cleanup may damage unrelated, strongly centered background audio;
 - Only the first audio stream from each input is selected;
 - Surround layouts and media metadata are not preserved.

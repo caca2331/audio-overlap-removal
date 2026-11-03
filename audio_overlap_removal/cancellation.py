@@ -80,29 +80,30 @@ def _estimate_gain_envelope(
     return sample_gain.astype(np.float32), correlations
 
 
+_STFT_SIZE = 2_048
+# With zero boundary padding, frame k is centred on sample k * _STFT_HOP.
+_STFT_HOP = 512
+
+
 def _stft(audio: np.ndarray, sr: int) -> np.ndarray:
-    n_fft = 2_048
-    hop = 512
     return scipy.signal.stft(
         audio,
         fs=sr,
         window="hann",
-        nperseg=n_fft,
-        noverlap=n_fft - hop,
+        nperseg=_STFT_SIZE,
+        noverlap=_STFT_SIZE - _STFT_HOP,
         boundary="zeros",
         padded=True,
     )[2]
 
 
 def _istft(spectrum: np.ndarray, length: int, sr: int) -> np.ndarray:
-    n_fft = 2_048
-    hop = 512
     audio = scipy.signal.istft(
         spectrum,
         fs=sr,
         window="hann",
-        nperseg=n_fft,
-        noverlap=n_fft - hop,
+        nperseg=_STFT_SIZE,
+        noverlap=_STFT_SIZE - _STFT_HOP,
         input_onesided=True,
         boundary=True,
     )[1]
@@ -130,7 +131,7 @@ def _side_band_ratios(
     low band that will not cancel points at the model itself; one broadband
     number cannot tell the two apart.
     """
-    frequencies = np.fft.rfftfreq(2_048, d=1.0 / sr)
+    frequencies = np.fft.rfftfreq(_STFT_SIZE, d=1.0 / sr)
     residual_power = np.sum(_power(residual_stft), axis=1)
     mixture_power = np.sum(_power(mixture_stft), axis=1)
     ratios: dict[str, float] = {}
@@ -191,7 +192,6 @@ def _static_transfer(
     mixture: np.ndarray,
     reference: np.ndarray,
     sigma_bins: float = 2.0,
-    max_magnitude: float = 1.5,
 ) -> np.ndarray:
     """One complex gain per bin for the whole chunk, read from Mid.
 
@@ -201,13 +201,15 @@ def _static_transfer(
     per-frame Side estimate cannot deliver in bins where Side has no energy,
     and what a bare scalar gain gets wrong whenever the playback path has an
     EQ or a codec roll-off.
+
+    Uncapped: the gain is relative to whatever scaled ``reference``, so only
+    the caller knows what limit applies.
     """
     cross = np.sum(mixture * np.conj(reference), axis=1)
     power = np.sum(_power(reference), axis=1)
     regularizer = 0.01 * np.median(power)
     transfer = cross / (power + regularizer + 1e-14)
     transfer = scipy.ndimage.gaussian_filter1d(transfer, sigma_bins)
-    transfer *= np.minimum(1.0, max_magnitude / (np.abs(transfer) + 1e-12))
     return transfer[:, np.newaxis]
 
 
@@ -249,77 +251,84 @@ def _complex_reference_cancel(
                 **_side_band_ratios(_stft(side_residual, sr), _stft(mixture_side, sr), sr),
             },
         )
-    else:
-        mixture_mid_stft = _stft(mixture_mid, sr)
-        mixture_side_stft = _stft(mixture_side, sr)
-        reference_mid_stft = _stft(reference_mid, sr)
-        reference_side_stft = _stft(reference_side, sr)
 
-        # Estimate the spectral models only after ruling out scalar mixing.
-        # Mid is contaminated by foreground speech; Side supplies its prior.
-        mid_transfer, mid_coherence = _estimate_complex_transfer(
-            mixture_mid_stft, reference_mid_stft, sigma=(1.0, 10.0)
-        )
-        side_transfer, _ = _estimate_complex_transfer(
-            mixture_side_stft,
-            reference_side_stft,
-            sigma=(1.0, 5.0),
-            estimate_coherence=False,
-        )
-        coherence_weight = np.clip((mid_coherence - 0.3) / 0.4, 0.0, 1.0)
-        coherence_weight = scipy.ndimage.gaussian_filter(
-            coherence_weight, sigma=(0.5, 1.0)
-        )
-        direct_mid_prediction = mid_transfer * reference_mid_stft
-        side_mid_prediction = side_transfer * reference_mid_stft
-        # The scalar envelope explains the level; the colouration left on top
-        # of it is stationary within a chunk and is read once from Mid.
-        scalar_mid_prediction = _stft(scalar_gain * reference_mid, sr)
-        scalar_mid_prediction *= _static_transfer(
-            mixture_mid_stft,
-            scalar_mid_prediction,
-            # This shape multiplies an already gain-scaled reference. Cap
-            # the effective gain at 1.5, not the ratio between Mid and Side:
-            # a quiet Side must not cap a louder centered voice at 1.5*Side.
-            max_magnitude=1.5 / max(float(np.max(scalar_gain)), 1e-6),
-        )
+    mixture_mid_stft = _stft(mixture_mid, sr)
+    mixture_side_stft = _stft(mixture_side, sr)
+    reference_mid_stft = _stft(reference_mid, sr)
+    reference_side_stft = _stft(reference_side, sr)
 
-        # A centered reference component (dialogue or singing) can have almost
-        # no Side energy. In those bins Side cannot identify a complex
-        # transfer, so fall back to the foreground-independent scalar envelope
-        # instead of silently preserving the centered media voice.
-        support_sigma = (1.5, 3.0)
-        mid_reference_power = scipy.ndimage.gaussian_filter(
-            _power(reference_mid_stft), support_sigma
+    # Estimate the spectral models only after ruling out scalar mixing.
+    # Mid is contaminated by foreground speech; Side supplies its prior.
+    mid_transfer, mid_coherence = _estimate_complex_transfer(
+        mixture_mid_stft, reference_mid_stft, sigma=(1.0, 10.0)
+    )
+    side_transfer, _ = _estimate_complex_transfer(
+        mixture_side_stft,
+        reference_side_stft,
+        sigma=(1.0, 5.0),
+        estimate_coherence=False,
+    )
+    coherence_weight = np.clip((mid_coherence - 0.3) / 0.4, 0.0, 1.0)
+    coherence_weight = scipy.ndimage.gaussian_filter(
+        coherence_weight, sigma=(0.5, 1.0)
+    )
+    direct_mid_prediction = mid_transfer * reference_mid_stft
+    side_mid_prediction = side_transfer * reference_mid_stft
+    # The scalar envelope explains the level; the colouration left on top
+    # of it is stationary within a chunk and is read once from Mid.
+    scalar_mid_prediction = _stft(scalar_gain * reference_mid, sr)
+    shape = _static_transfer(mixture_mid_stft, scalar_mid_prediction)
+    # The shape is relative to the Side envelope, so the 1.5 limit belongs
+    # on their product, frame by frame. Capping the shape alone holds a
+    # centered voice at 1.5x a quiet Side; capping it by the envelope's peak
+    # lets one noisy gain spike (common where the reference is quiet) clamp
+    # the whole chunk.
+    frame_gain = scalar_gain[
+        np.minimum(
+            np.arange(mixture_mid_stft.shape[1]) * _STFT_HOP,
+            len(scalar_gain) - 1,
         )
-        side_reference_power = scipy.ndimage.gaussian_filter(
-            _power(reference_side_stft), support_sigma
-        )
-        mid_reference_median = np.median(mid_reference_power, axis=1, keepdims=True)
-        side_support = side_reference_power / (
-            mid_reference_power + side_reference_power + 1e-14
-        )
-        side_weight = np.clip(side_support / 0.10, 0.0, 1.0)
-        safe_mid_prediction = (
-            side_weight * side_mid_prediction
-            + (1.0 - side_weight) * scalar_mid_prediction
-        )
-        center_evidence = np.clip((0.10 - side_support) / 0.10, 0.0, 1.0)
-        reference_activity = np.clip(
-            mid_reference_power / (3.0 * mid_reference_median + 1e-14),
-            0.0,
-            1.0,
-        )
-        coherence_weight = np.maximum(
-            coherence_weight,
-            center_strength * center_evidence * reference_activity,
-        )
-        predicted_mid_stft = (
-            coherence_weight * direct_mid_prediction
-            + (1.0 - coherence_weight) * safe_mid_prediction
-        )
-        del direct_mid_prediction, side_mid_prediction, scalar_mid_prediction
-        del safe_mid_prediction, mid_transfer, mid_coherence, coherence_weight
+    ]
+    effective_gain = np.abs(shape) * frame_gain[np.newaxis, :]
+    scalar_mid_prediction *= shape * np.minimum(1.0, 1.5 / (effective_gain + 1e-12))
+    del effective_gain
+
+    # A centered reference component (dialogue or singing) can have almost
+    # no Side energy. In those bins Side cannot identify a complex
+    # transfer, so fall back to the foreground-independent scalar envelope
+    # instead of silently preserving the centered media voice.
+    support_sigma = (1.5, 3.0)
+    mid_reference_power = scipy.ndimage.gaussian_filter(
+        _power(reference_mid_stft), support_sigma
+    )
+    side_reference_power = scipy.ndimage.gaussian_filter(
+        _power(reference_side_stft), support_sigma
+    )
+    mid_reference_median = np.median(mid_reference_power, axis=1, keepdims=True)
+    side_support = side_reference_power / (
+        mid_reference_power + side_reference_power + 1e-14
+    )
+    side_weight = np.clip(side_support / 0.10, 0.0, 1.0)
+    safe_mid_prediction = (
+        side_weight * side_mid_prediction
+        + (1.0 - side_weight) * scalar_mid_prediction
+    )
+    center_evidence = np.clip((0.10 - side_support) / 0.10, 0.0, 1.0)
+    reference_activity = np.clip(
+        mid_reference_power / (3.0 * mid_reference_median + 1e-14),
+        0.0,
+        1.0,
+    )
+    coherence_weight = np.maximum(
+        coherence_weight,
+        center_strength * center_evidence * reference_activity,
+    )
+    predicted_mid_stft = (
+        coherence_weight * direct_mid_prediction
+        + (1.0 - coherence_weight) * safe_mid_prediction
+    )
+    del direct_mid_prediction, side_mid_prediction, scalar_mid_prediction
+    del safe_mid_prediction, mid_transfer, mid_coherence, coherence_weight
 
     predicted_side_stft = side_transfer * reference_side_stft
     del side_transfer, reference_mid_stft, reference_side_stft
@@ -402,7 +411,7 @@ def _complex_reference_cancel(
         residual_power = _smooth_power(mid_residual_stft, power_sigma)
         if predicted_mid_power is None:
             predicted_mid_power = _smooth_power(predicted_mid_stft, power_sigma)
-        frequencies = np.fft.rfftfreq(2_048, d=1.0 / sr)
+        frequencies = np.fft.rfftfreq(_STFT_SIZE, d=1.0 / sr)
         foreground_band = (frequencies >= 100.0) & (
             frequencies <= min(8_000.0, 0.48 * sr)
         )
