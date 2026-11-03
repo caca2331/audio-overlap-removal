@@ -190,10 +190,12 @@ JSONL 的唯一优势是中断可见，而这条职责已由日志承担且做�
 
       "alignment_score": 0.874,
       "gain_p05": 0.61, "gain_median": 0.68, "gain_p95": 0.74,
-      // 下面带 side 的键只在 Side 控制路径上名副其实。走 Mid 控制的块
-      // （任一输入是 mono，或任一输入在该块内左右逐样本相同）：
-      // side_corr_median 实为 Mid 相关，side_residual_ratio 固定写 1.0，
-      // 不是“Side 没消掉”，且没有下面四个分频带键
+      // 1.0 = 该块走 Mid 控制（任一输入是 mono，或任一输入在该块内左右
+      // 逐样本相同）。此时下面带 side 的键名不副实：side_corr_median 实为
+      // Mid 相关，side_residual_ratio 固定写 1.0（不是“Side 没消掉”），
+      // 且没有四个分频带键。跨块统计 side 指标前先按它筛掉这些块。
+      // 透传块没有这个键
+      "mono_route": 0.0,
       "side_corr_median": 0.55, "foreground_guard": 0.31,
       "side_residual_ratio": 0.42, "cleanup_output_ratio": 0.63,
       // 清理前的 Side 残留分频带幅度比：高频不消是流媒体编解码的损伤，

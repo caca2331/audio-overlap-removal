@@ -170,9 +170,9 @@ Side 误差；已知 FIR 的合成相消分数由约 21.5dB 提高到 26.6dB。
 
 设想是第一遍消除后，用残差修补媒体预测再减一次。实验基于 2026-07-29
 的 `5a9d75f`（之后对齐与相消已大幅改写），数字只在该版本成立；原始脚本、
-结果 JSON 与完整记录保存在本地标签 `archive/iterative-cancellation`
+结果 JSON 与完整记录保存在标签 `archive/iterative-cancellation`
 （`docs/iterative-cancellation-exploration.md`、
-`experiments/iterative-cancellation/`），未推送。
+`experiments/iterative-cancellation/`）。
 
 - 修补必须从无清理的线性预测出发：若用最终输出算 `C - A'`，其中混入
   被清理掉的前景，下一遍会把对 A 的损伤当作媒体学习。清理最多执行一次。

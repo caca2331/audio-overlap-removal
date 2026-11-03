@@ -8,6 +8,9 @@
   gain.
 - Use Mid control for exactly duplicated stereo channels, which otherwise
   have no usable Side and can leave the reference entirely untouched.
+- Each cancelled chunk in the result now carries `mono_route`, set to 1 when
+  the chunk was controlled by Mid; its `side_*` values are then Mid readings
+  or placeholders and should be left out of Side statistics.
 - A failed first-pass offset probe is logged as a warning and the chunk falls
   back to the neighbouring/segment priors instead of ending the run.
 - Interpolate a missing chunk offset by time rather than chunk index, so a

@@ -696,6 +696,9 @@ def _cancel_chunk(
         "gain_p95": float(np.percentile(gain, 95)),
         "side_corr_median": side_corr_median,
         "foreground_guard": foreground_guard,
+        # On the Mid route the side_* keys hold Mid measurements or
+        # placeholders; this says so instead of leaving it to inference.
+        "mono_route": float(mono_route),
         "side_residual_ratio": (
             1.0
             if mono_route

@@ -1750,16 +1750,35 @@ class AudioOverlapRemovalTests(unittest.TestCase):
             with self.subTest(side_scale=side_scale):
                 side = side_scale * target_side
                 mixture = np.column_stack([mixture_mid + side, mixture_mid - side])
-                output, _ = _cancel_chunk(
+                output, diagnostics = _cancel_chunk(
                     mixture, reference_search, sr, cleanup_strength=0.0,
                     output_channels=2, predicted_start=sr // 4,
                 )
+                self.assertEqual(diagnostics["mono_route"], 1.0)
                 output_mid = 0.5 * (output[:, 0] + output[:, 1])
                 self.assertLess(np.std(output_mid - target_mid), 0.1 * np.std(0.6 * reference_mid))
                 np.testing.assert_allclose(
                     0.5 * (output[:, 0] - output[:, 1]),
                     0.5 * (mixture[:, 0] - mixture[:, 1]), atol=1e-8,
                 )
+
+        # A real stereo reference keeps the Side route and says so.
+        reference_side = (0.05 * rng.standard_normal(4 * sr)).astype(np.float32)
+        stereo_reference = np.column_stack(
+            [reference_mid + reference_side, reference_mid - reference_side]
+        )
+        stereo_mixture = np.column_stack(
+            [
+                mixture_mid + 0.6 * reference_side + target_side,
+                mixture_mid - 0.6 * reference_side - target_side,
+            ]
+        )
+        _, diagnostics = _cancel_chunk(
+            stereo_mixture,
+            np.pad(stereo_reference, ((sr // 4, sr // 4), (0, 0))),
+            sr, cleanup_strength=0.0, output_channels=2, predicted_start=sr // 4,
+        )
+        self.assertEqual(diagnostics["mono_route"], 0.0)
 
     def test_stereo_output_downmix_matches_mono_output(self) -> None:
         sr = 8_000
