@@ -240,7 +240,7 @@ def _fit_offset_trajectory(
     if np.count_nonzero(kept) < 2:
         return {}
     kept_indices = indices[confident][kept]
-    fitted = np.interp(indices, kept_indices, baseline[kept])
+    fitted = np.interp(positions, positions[confident][kept], baseline[kept])
     rates = _rate_from_offsets(fitted, positions)
     measured = set(kept_indices.tolist())
     return {
@@ -264,9 +264,23 @@ def _momentum_offsets(
         len(matched),
         _MOMENTUM_ALIGN_SR,
     )
+    def probe_chunk(item: tuple[int, _ProcessingChunk]) -> tuple[float, float] | None:
+        chunk = item[1]
+        try:
+            return _measure_chunk_offset(mixture_path, reference_path, chunk)
+        except (RuntimeError, ValueError):
+            # This is only a prior. A damaged probe window must not prevent
+            # the native-rate pass from trying the segment/neighbour prior.
+            logger.exception(
+                "Offset probe %.2f-%.2fs failed; using the remaining alignment priors.",
+                chunk.position,
+                chunk.position + chunk.core_duration,
+            )
+            return None
+
     probes = list(
         _bounded_ordered_map(
-            lambda item: _measure_chunk_offset(mixture_path, reference_path, item[1]),
+            probe_chunk,
             matched,
             workers,
         )

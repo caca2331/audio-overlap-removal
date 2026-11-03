@@ -293,6 +293,9 @@ audio-overlap-removal mixture.webm reference.webm clean.flac \
 | reference 为 stereo | 使用 Mid/Side 参考路径 |
 | reference 超过 2 声道 | FFmpeg 下混为 stereo 后作为参考 |
 
+若某块中任一输入解码后的左右声道完全相同，即使文件标记为 stereo，也会使用
+mono/Mid 控制路径。输出声道数保持不变，混合输入的 Side 原样保留。
+
 多声道下混会丢失原始环绕布局。如果必须保留 5.1/7.1，请先自行拆分和路由
 声道；当前算法只建模 mono/stereo。
 

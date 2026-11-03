@@ -145,9 +145,7 @@ def _side_band_ratios(
 
 
 def _smooth_complex(spectrum: np.ndarray, sigma: tuple[float, float]) -> np.ndarray:
-    return scipy.ndimage.gaussian_filter(
-        spectrum.real, sigma
-    ) + 1j * scipy.ndimage.gaussian_filter(spectrum.imag, sigma)
+    return scipy.ndimage.gaussian_filter(spectrum, sigma)
 
 
 def _power(spectrum: np.ndarray) -> np.ndarray:
@@ -193,6 +191,7 @@ def _static_transfer(
     mixture: np.ndarray,
     reference: np.ndarray,
     sigma_bins: float = 2.0,
+    max_magnitude: float = 1.5,
 ) -> np.ndarray:
     """One complex gain per bin for the whole chunk, read from Mid.
 
@@ -207,10 +206,8 @@ def _static_transfer(
     power = np.sum(_power(reference), axis=1)
     regularizer = 0.01 * np.median(power)
     transfer = cross / (power + regularizer + 1e-14)
-    transfer = scipy.ndimage.gaussian_filter1d(
-        transfer.real, sigma_bins
-    ) + 1j * scipy.ndimage.gaussian_filter1d(transfer.imag, sigma_bins)
-    transfer *= np.minimum(1.0, 1.5 / (np.abs(transfer) + 1e-12))
+    transfer = scipy.ndimage.gaussian_filter1d(transfer, sigma_bins)
+    transfer *= np.minimum(1.0, max_magnitude / (np.abs(transfer) + 1e-12))
     return transfer[:, np.newaxis]
 
 
@@ -229,23 +226,6 @@ def _complex_reference_cancel(
 ) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
     """Cancel in the STFT domain; the dict carries the cleanup ratio and the
     per-band Side residual measured before cleanup."""
-    mixture_mid_stft = _stft(mixture_mid, sr)
-    mixture_side_stft = _stft(mixture_side, sr)
-    reference_mid_stft = _stft(reference_mid, sr)
-    reference_side_stft = _stft(reference_side, sr)
-
-    # Mid contains the foreground, so its direct estimate is trustworthy only
-    # in coherent bins. Side is mostly foreground-free and provides the safer
-    # prior elsewhere.
-    mid_transfer, mid_coherence = _estimate_complex_transfer(
-        mixture_mid_stft, reference_mid_stft, sigma=(1.0, 10.0)
-    )
-    side_transfer, _ = _estimate_complex_transfer(
-        mixture_side_stft,
-        reference_side_stft,
-        sigma=(1.0, 5.0),
-        estimate_coherence=False,
-    )
     scalar_side_error = np.sqrt(
         np.sum(
             np.square(
@@ -266,10 +246,26 @@ def _complex_reference_cancel(
             side_residual.astype(np.float32),
             {
                 "cleanup_output_ratio": 1.0,
-                **_side_band_ratios(_stft(side_residual, sr), mixture_side_stft, sr),
+                **_side_band_ratios(_stft(side_residual, sr), _stft(mixture_side, sr), sr),
             },
         )
     else:
+        mixture_mid_stft = _stft(mixture_mid, sr)
+        mixture_side_stft = _stft(mixture_side, sr)
+        reference_mid_stft = _stft(reference_mid, sr)
+        reference_side_stft = _stft(reference_side, sr)
+
+        # Estimate the spectral models only after ruling out scalar mixing.
+        # Mid is contaminated by foreground speech; Side supplies its prior.
+        mid_transfer, mid_coherence = _estimate_complex_transfer(
+            mixture_mid_stft, reference_mid_stft, sigma=(1.0, 10.0)
+        )
+        side_transfer, _ = _estimate_complex_transfer(
+            mixture_side_stft,
+            reference_side_stft,
+            sigma=(1.0, 5.0),
+            estimate_coherence=False,
+        )
         coherence_weight = np.clip((mid_coherence - 0.3) / 0.4, 0.0, 1.0)
         coherence_weight = scipy.ndimage.gaussian_filter(
             coherence_weight, sigma=(0.5, 1.0)
@@ -280,7 +276,12 @@ def _complex_reference_cancel(
         # of it is stationary within a chunk and is read once from Mid.
         scalar_mid_prediction = _stft(scalar_gain * reference_mid, sr)
         scalar_mid_prediction *= _static_transfer(
-            mixture_mid_stft, scalar_mid_prediction
+            mixture_mid_stft,
+            scalar_mid_prediction,
+            # This shape multiplies an already gain-scaled reference. Cap
+            # the effective gain at 1.5, not the ratio between Mid and Side:
+            # a quiet Side must not cap a louder centered voice at 1.5*Side.
+            max_magnitude=1.5 / max(float(np.max(scalar_gain)), 1e-6),
         )
 
         # A centered reference component (dialogue or singing) can have almost
@@ -626,11 +627,17 @@ def _cancel_chunk(
     reference_mid = 0.5 * (reference[:, 0] + reference[:, 1])
     reference_side = 0.5 * (reference[:, 0] - reference[:, 1])
 
-    # Side is unavailable if either original input was mono. In that case use
+    # Side is unavailable for mono inputs and exactly duplicated stereo
+    # channels (common in dialogue-only media). In that case use
     # the common Mid signal as the cancellation control. For a stereo mixture,
     # preserve its original Side exactly: a mono removable source cannot
     # contribute spatial difference information.
-    mono_route = mixture_channels == 1 or reference_channels == 1
+    mono_route = (
+        mixture_channels == 1
+        or reference_channels == 1
+        or not np.any(reference_side)
+        or not np.any(mixture_side)
+    )
     control_mixture = mixture_mid if mono_route else mixture_side
     control_reference = reference_mid if mono_route else reference_side
     gain, correlations = _estimate_gain_envelope(control_mixture, control_reference, sr)

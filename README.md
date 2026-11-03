@@ -321,6 +321,10 @@ audio stream are unsupported. Decode failures retain FFmpeg's error details.
 | Stereo reference | Mid/Side reference path |
 | Reference with more than 2 channels | Downmixed by FFmpeg and used as stereo |
 
+When either decoded input has exactly identical left/right channels for a
+chunk, that chunk uses the Mono/Mid control path even if its container says
+stereo. The output channel count stays unchanged, and mixture Side is preserved.
+
 Multichannel downmixing discards the original surround layout. If 5.1 or 7.1
 must be preserved, split and route the channels yourself; the current algorithm
 only models mono and stereo.
