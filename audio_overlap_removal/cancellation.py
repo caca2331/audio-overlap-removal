@@ -289,9 +289,13 @@ def _complex_reference_cancel(
             len(scalar_gain) - 1,
         )
     ]
-    effective_gain = np.abs(shape) * frame_gain[np.newaxis, :]
-    scalar_mid_prediction *= shape * np.minimum(1.0, 1.5 / (effective_gain + 1e-12))
-    del effective_gain
+    limit = np.abs(shape) * frame_gain[np.newaxis, :]
+    limit += 1e-12
+    np.divide(1.5, limit, out=limit)
+    np.minimum(limit, 1.0, out=limit)
+    scalar_mid_prediction *= shape
+    scalar_mid_prediction *= limit
+    del limit
 
     # A centered reference component (dialogue or singing) can have almost
     # no Side energy. In those bins Side cannot identify a complex
