@@ -159,7 +159,12 @@ def _clipped_trajectory(
     interior_mask = (times > start_sec) & (times < end_sec)
     interior = times[interior_mask]
     kept_times = (start_sec, *(float(time) for time in interior), end_sec)
-    kept_offsets = tuple(segment.offset_at(time) for time in kept_times)
+    # offset_at for every kept time at once: per-time calls would interpolate
+    # over the whole trajectory once per anchor.
+    kept_offsets = tuple(
+        float(offset)
+        for offset in np.interp(kept_times, times, segment.anchor_offsets)
+    )
     if not segment.anchor_scores:
         return kept_times, kept_offsets, ()
     # The two boundary anchors are interpolated rather than measured, so they

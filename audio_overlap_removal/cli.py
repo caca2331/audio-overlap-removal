@@ -10,9 +10,11 @@ from pathlib import Path
 
 import numpy as np
 
+from ._subtitle import _Cue, _load_subtitles, _write_subtitles
+from ._timemap import _build_timemap, _ProcessedOutput, _write_timemap
 from .alignment import SCAN_MODES
 from .logging_setup import LOG_LEVELS, _configure_logging
-from .media import DEFAULT_SR, MIN_SAMPLE_RATE
+from .media import DEFAULT_SR, MIN_SAMPLE_RATE, _audio_start_delay
 from .models import AlignmentSegment, _segment_from_dict, _segment_to_dict
 from .pipeline import process_audio, scan_reference
 from .result import ANCHOR_TIERS, _RunResult
@@ -219,6 +221,37 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--timemap",
+        help=(
+            "Write the time map here: where each matched span of the reference "
+            "lands on the output audio. Defaults to <output>-timemap.json."
+        ),
+    )
+    parser.add_argument(
+        "--no-timemap",
+        action="store_true",
+        help="Do not write the time map.",
+    )
+    parser.add_argument(
+        "--subtitle",
+        help=(
+            "Subtitles of the reference media (SRT, VTT, ASS, or a media file "
+            "with a text subtitle stream). Writes them retimed to the output "
+            "audio, keeping only cues inside matched segments."
+        ),
+    )
+    parser.add_argument(
+        "--subtitle-out",
+        help="Write the retimed subtitles here. Defaults to <output>-subtitle.srt.",
+    )
+    parser.add_argument(
+        "--subtitle-charenc",
+        help=(
+            "Character encoding of a --subtitle file that is not UTF-8 and has "
+            "no byte-order mark, for example GBK or CP1252."
+        ),
+    )
+    parser.add_argument(
         "--output-start",
         type=float,
         default=0.0,
@@ -263,6 +296,41 @@ def _sidecar_path(
     return anchor.with_name(f"{anchor.stem}-{suffix}")
 
 
+def _reference_delay(reference_path: str) -> float:
+    delay = _audio_start_delay(reference_path)
+    if delay:
+        logger.info(
+            "Reference audio starts %.3fs into its container; time-map and "
+            "subtitle reference times count from the container.",
+            delay,
+        )
+    return delay
+
+
+def _write_time_outputs(
+    segments: list[AlignmentSegment],
+    processed: _ProcessedOutput | None,
+    reference_delay: float,
+    timemap_path: Path | None,
+    subtitle_out: Path | None,
+    cues: list[_Cue] | None,
+) -> None:
+    """Write the time map and retimed subtitles of a run that completed.
+
+    A failed or interrupted run writes neither: its output audio does not
+    exist, and a map onto it would point at nothing.
+    """
+    if timemap_path is None and subtitle_out is None:
+        return
+    timemap = _build_timemap(
+        segments, reference_delay=reference_delay, processed=processed
+    )
+    if timemap_path is not None:
+        _write_timemap(timemap_path, timemap)
+    if subtitle_out is not None and cues is not None:
+        _write_subtitles(subtitle_out, cues, timemap)
+
+
 def _run_cli(args: argparse.Namespace) -> None:
     if not np.isfinite(args.strength) or args.strength < 0:
         raise ValueError("--strength must be non-negative.")
@@ -297,6 +365,8 @@ def _run_cli(args: argparse.Namespace) -> None:
         and not 0.0 <= args.silence_cleanup_strength <= 1.0
     ):
         raise ValueError("--silence-cleanup-strength must be between 0 and 1.")
+    if (args.subtitle_out or args.subtitle_charenc) and not args.subtitle:
+        raise ValueError("--subtitle-out and --subtitle-charenc need --subtitle.")
 
     # Companion files sit beside the output audio, so the common invocation
     # needs no paths at all. --scan-only writes no audio, so the mixture names
@@ -310,6 +380,10 @@ def _run_cli(args: argparse.Namespace) -> None:
         args.no_segments_out or (bool(args.segments) and not args.segments_out),
         base,
         "segments.json",
+    )
+    timemap_path = _sidecar_path(args.timemap, args.no_timemap, base, "timemap.json")
+    subtitle_out = _sidecar_path(
+        args.subtitle_out, not args.subtitle, base, "subtitle.srt"
     )
     _configure_logging(log_path, args.log_level, args.quiet)
 
@@ -327,6 +401,17 @@ def _run_cli(args: argparse.Namespace) -> None:
                     f"file:{args.segments}" if args.segments else "scan"
                 )
             )
+        # Read before the long run starts, so an unreadable file fails at once.
+        cues = (
+            _load_subtitles(args.subtitle, args.subtitle_charenc)
+            if args.subtitle
+            else None
+        )
+        reference_delay = (
+            _reference_delay(args.reference)
+            if timemap_path is not None or cues is not None
+            else 0.0
+        )
         if args.segments:
             segments = _load_segments(args.segments)
             logger.info(
@@ -347,7 +432,11 @@ def _run_cli(args: argparse.Namespace) -> None:
         if segments_out is not None:
             _write_segments(segments_out, segments)
         if args.scan_only:
+            _write_time_outputs(
+                segments, None, reference_delay, timemap_path, subtitle_out, cues
+            )
             return
+        processed = _ProcessedOutput()
         process_audio(
             args.mixture,
             args.reference,
@@ -367,6 +456,10 @@ def _run_cli(args: argparse.Namespace) -> None:
             sr=args.sample_rate,
             workers=args.workers,
             _result=result,
+            _processed=processed,
+        )
+        _write_time_outputs(
+            segments, processed, reference_delay, timemap_path, subtitle_out, cues
         )
     except KeyboardInterrupt:
         status = "interrupted"

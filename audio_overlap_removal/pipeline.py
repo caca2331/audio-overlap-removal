@@ -41,6 +41,7 @@ from .models import (
 from .parallel import _bounded_ordered_map
 
 if TYPE_CHECKING:
+    from ._timemap import _ProcessedOutput
     from .result import _RunResult
 
 logger = logging.getLogger(__name__)
@@ -593,6 +594,7 @@ def process_audio(
     sr: int = DEFAULT_SR,
     workers: int = 4,
     _result: "_RunResult | None" = None,
+    _processed: "_ProcessedOutput | None" = None,
 ) -> None:
     if not np.isfinite(chunk_sec) or chunk_sec <= 0.0:
         raise ValueError("chunk_sec must be positive and finite.")
@@ -945,6 +947,10 @@ def process_audio(
         ):
             if _result is not None:
                 _result.record_chunk(_chunk_payload(index, chunk, diagnostics))
+            if _processed is not None and _chunk_mode(diagnostics) == "cancelled":
+                _processed.cancelled.append(
+                    (chunk.position, chunk.position + chunk.core_duration)
+                )
             was_processed = diagnostics is not None and not diagnostics.get(
                 "low_confidence_passthrough"
             )
@@ -1005,6 +1011,9 @@ def process_audio(
         elapsed / max(written_sec, 1e-9),
         workers,
     )
+    if _processed is not None:
+        _processed.written_start = output_start
+        _processed.written_end = written_end
     if _result is not None:
         _result.record_output(
             path=str(output),

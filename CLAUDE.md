@@ -24,7 +24,8 @@ ruff check audio_overlap_removal test_audio_overlap_removal.py
 `cli.py` → `pipeline.py` 编排；`alignment.py` 定位与块内对齐；
 `cancellation.py` 纯内存 DSP；`fingerprint.py` 长媒体索引；
 `media.py` 所有 FFmpeg 解码与原子写出；`models.py` 公共数据模型；
-`parallel.py` 有界保序并行。
+`parallel.py` 有界保序并行；`_timemap.py` / `_subtitle.py` 把匹配写成
+时间映射、给参考字幕调轴（CLI 功能，不进包根导出）。
 
 扫描（`scan_reference`）与处理（`process_audio`）可分开调用。处理阶段
 是两遍：先低采样率逐块复测 offset 并拟合轨迹，再按该轨迹居中解码原生

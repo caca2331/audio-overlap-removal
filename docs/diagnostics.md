@@ -1,6 +1,7 @@
 # 诊断输出：日志与 result
 
-两个正交的可选输出，默认都落在输出音频旁边。
+两个正交的可选输出，默认都落在输出音频旁边。给下游程序用的时间映射与调轴字幕
+不是诊断，但同样是附属文件，schema 也写在这里（[时间映射与字幕调轴](#9-时间映射与字幕调轴)）。
 
 ## 1. 职责切分
 
@@ -8,6 +9,7 @@
 日志       →  过程。人读，时间序，逐条 flush，中断即可 tail。
 result     →  结果。机读，单个自洽 JSON 文档，与输出音频配套。
 segments   →  不变。仍是可编辑、可续跑的输入格式。
+timemap    →  给下游。参考媒体到输出音频的时间映射，只在跑完时写。
 ```
 
 判据：**能不能在运行中途看** 归日志，**跑完拿去分析** 归 result。
@@ -16,12 +18,14 @@ segments   →  不变。仍是可编辑、可续跑的输入格式。
 
 ## 2. 文件命名与开关
 
-三个文件默认全开，落在输出音频同目录、同 stem：
+四个文件默认全开，落在输出音频同目录、同 stem（给了 `--subtitle` 时还有
+`out-subtitle.srt`）：
 
 ```
 out.flac  →  out-log.txt
              out-result.json
              out-segments.json
+             out-timemap.json
 ```
 
 `--scan-only` 没有输出音频，回落到 mixture 的目录与 stem。
@@ -38,6 +42,11 @@ out.flac  →  out-log.txt
 | `--segments-out PATH` | `<stem>-segments.json` | 改位置 |
 | `--no-segments-out` | off | 关闭 |
 | `--segments PATH` | 无 | 读入（不变） |
+| `--timemap PATH` | `<stem>-timemap.json` | 改位置 |
+| `--no-timemap` | off | 关闭 |
+| `--subtitle PATH` | 无 | 参考媒体的字幕，给了才写调轴字幕 |
+| `--subtitle-out PATH` | `<stem>-subtitle.srt` | 改位置 |
+| `--subtitle-charenc ENC` | 无 | 非 UTF-8 且无 BOM 的字幕文件的编码，原样交给 FFmpeg 的 `-sub_charenc` |
 
 两条规则：
 
@@ -307,3 +316,74 @@ JSONL 的唯一优势是中断可见，而这条职责已由日志承担且做�
 - **`--log` 用 `nargs="?"` 无值触发默认名**：与位置参数相邻时歧义（`--log mix.webm` 会把 mixture 吃掉）。
 - **把 result 并进 `--segments-out`**：一个是可编辑输入、一个是只读产物，合并会让「改完 offset 再跑」的工作流每次都得手工剔除大量结果字段。
 - **`logging` 的 `QueueHandler` + listener**：并发是 `ThreadPoolExecutor`（见 `parallel.py`），无必要，纯粹多一层。
+
+## 9. 时间映射与字幕调轴
+
+result 与 segments 都用 AOR 自己的约定描述匹配：offset 是混音时间减参考时间、要按
+锚点插值、参考时间从解码出的第一个音频样本算起、还要减去 `written_start_sec`。
+下游要把参考媒体上的任何东西搬到输出音频上，就得把这些约定照抄一遍。时间映射把
+映射本身写出来：两条轴，各用自己的秒，文件里不出现 offset。
+
+### 9.1 何时写、写在哪
+
+- `<stem>-timemap.json` 默认写；`<stem>-subtitle.srt` 只在给了 `--subtitle` 时写。
+- 只在运行状态为 `complete` 或 `scan-only` 时写。中断、失败时输出音频不存在（原子
+  写出），不留指向它的映射。
+- 单独一个文件，不并进 result：result 是诊断记录，块数组大、字段跟着诊断改；下游
+  只要这一小份，版本单独管。
+- 实现在 `_timemap.py` 与 `_subtitle.py`，CLI 功能，不进包根导出。处理阶段把真的
+  消除过的块报给一个内部收集器（`process_audio(_processed=...)`），与 `_RunResult`
+  无关，所以 `--no-result` 时 `cancelled` 照样有。
+
+### 9.2 Schema
+
+```jsonc
+{
+  "schema": "audio-overlap-removal/timemap@1",
+  "axis": "output",              // 处理过：输出音频的秒；--scan-only："mixture"，混音的秒
+  "origin_in_mixture": 300.0,    // 这条轴的 0 秒在混音的哪里（written_start_sec；scan-only 为 0）
+  "segments": [                  // 按轴的时间排序
+    {
+      "axis_start": 75.0, "axis_end": 3395.0,
+      "reference_start": 293.459, "reference_end": 3613.459,
+      "median_score": 0.515,
+      "knots": {                 // 键名是字面的 axis，不随顶层 axis 的值改名
+        "axis":      [75.0, 3395.0],
+        "reference": [293.459, 3613.459]
+      },
+      "cancelled": [[75.0, 3395.0]]   // 只在处理过时有：轴的秒，相邻块合并
+    }
+  ]
+}
+```
+
+- **参考轴**是参考媒体自己的秒，按播放器与字幕文件的算法计：AOR 从头解码时 0 秒
+  是音频流的第一个样本，音频流的 `start_time` 晚于容器的（MKV 的音频延迟）时，节点
+  的参考列加上这个差。
+- **用法**：段内参考时刻 r 在轴上是 `interp(r, knots.reference, knots.axis)`，反过来
+  同理；段外不外推。参考被重放时，同一个参考时刻落在几个段里。
+- **节点**取段的扫描锚点：段两端（裁到写出区间之后的两端）按 `offset_at` 补节点，
+  中间是落在段内的锚点。没有锚点的段（手写的 segments 文件）按 `offset_sec` 与
+  `offset_slope` 在两端求两个节点。然后单调化：参考列按累计最大值压平、去掉压平出的
+  重复点（段尾节点保留，替换掉它重复的那个内部点），两列都严格递增；再按参考列
+  误差 5 ms 做 Ramer–Douglas–Peucker 抽稀。数值舍到微秒。
+- 处理时逐块复测的 offset 不进节点：`--scan-only` 也要能写。恒速素材上两者只差
+  毫秒级；指纹扫描在变速素材上的限制见 README 的 [Known limitations](../README.md#known-limitations)。
+- 段半截落在写出区间外的裁到写出区间；整段在外的不出现。
+- `median_score` 原样转抄；AOR 处理时用的就是全部匹配段，按分数挑由下游定。
+
+### 9.3 字幕调轴
+
+- 读入：一律经 FFmpeg 转成 SRT（取第一条字幕流），所以字幕文件与带字幕流的媒体走
+  同一条路。在扫描之前读完。有 BOM 的照 BOM 读。FFmpeg 解不了某一条（没有 BOM 又
+  不是 UTF-8 时的 `Invalid UTF-8`，`--subtitle-charenc` 给错时的 `Unable to recode`）
+  只丢掉那一条、退出码仍是 0，所以它的 stderr 里出现解码错误就报错：没给编码的提示
+  用 `--subtitle-charenc`，给了的提示查编码。图形字幕（PGS、VobSub 等）报错。
+- 文字的去留与 finesub 的 `read_subtitles` 一致：SRT 原样（标签保留）；其余格式
+  去掉 FFmpeg 转出来的 `<...>` 标签与 `{...}`（ASS 的 override 与样式、对齐标签
+  `{\an8}`、WebVTT 的标记）。所有格式都去掉空白行：条目内的空行（ASS 的 `\N\N`）
+  会让读 SRT 的程序在那里结束这一条、接着在下一行报错；只有空白的条目整条丢掉。
+  ASS 的绘图行 FFmpeg 当文字转出，与 finesub 一样保留。
+- 搬：每条按起点落在哪个段的参考区间（左闭右开）来搬，起止都经那段的节点映射；
+  止点超出段尾的截到段尾；起点不在任何段里的丢掉；同一参考区间映射到几个段的各出
+  一次。输出按轴的时间排序，重新编号，只改时间。日志记写了几条、丢了几条。
