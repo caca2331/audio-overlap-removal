@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Every run now also writes `<output>-timemap.json` (`--timemap PATH` moves
+  it, `--no-timemap` drops it): each matched segment as knots from the
+  reference media's own seconds to the output's seconds, with its score and
+  the spans actually cancelled. `--scan-only` writes it on the mixture's
+  clock.
+- `--subtitle PATH` retimes the reference's subtitles (SRT, VTT, ASS, or a
+  media file's text subtitle stream) onto the output audio and writes
+  `<output>-subtitle.srt` (`--subtitle-out PATH`); only cues starting inside a
+  matched segment are kept. `--subtitle-charenc` names the encoding of a file
+  that is not UTF-8.
 - Correct the centered-media fallback's gain limit: its static shape is
   relative to the Side envelope, so the 1.5 limit now bounds their product
   frame by frame instead of clipping louder Mid content at 1.5 times the Side

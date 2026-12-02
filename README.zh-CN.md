@@ -230,12 +230,13 @@ process_audio(
 
 ## 运行日志与结果
 
-每次运行都会在输出音频旁边写三个附属文件，常用命令因此不需要任何额外参数：
+每次运行都会在输出音频旁边写四个附属文件，常用命令因此不需要任何额外参数：
 
 ```text
 clean.flac  →  clean-log.txt        进度与诊断，逐行落盘
                clean-result.json    整轮运行的机读记录
                clean-segments.json  发现的段落，可用 --segments 复用
+               clean-timemap.json   参考媒体在 clean.flac 里的位置（见下文）
 ```
 
 `--scan-only` 不写音频，这些文件改用 mixture 的名字。`--segments` 从文件读入
@@ -265,6 +266,40 @@ audio-overlap-removal mixture.webm reference.webm clean.flac \
 运行被中断或失败时同样写出，由 `status` 说明是哪一种。`--result-anchors full`
 会附上全部锚点，长素材可达数 MB。schema 见
 [`docs/diagnostics.md`](docs/diagnostics.md)。
+
+## 时间映射与字幕调轴
+
+`clean-timemap.json` 写明参考媒体的每个匹配片段播放在输出音频的哪里。它用两条
+时间轴：输出音频的秒，与参考媒体自己的秒——按播放器和参考媒体的字幕文件的算法
+计（MKV 的音频延迟已计入）。每个匹配段带一组折线节点：段内的参考时刻 `r` 播放在
+`interp(r, knots.reference, knots.axis)`，反过来同理。每段还记 `median_score`
+（阈值由你自己定）和 `cancelled`：真的消除过、而不是低置信透传的输出区间。
+`--scan-only` 时时间轴是混音的秒，没有 `cancelled`。schema 见
+[`docs/diagnostics.md`](docs/diagnostics.md#9-时间映射与字幕调轴)。
+
+给出参考媒体的字幕，就得到按输出音频调好轴的字幕：
+
+```bash
+audio-overlap-removal stream.webm show.mkv clean.flac --subtitle show.ja.srt
+```
+
+写出 `clean-subtitle.srt`。每条字幕跟着「参考区间含它起点」的那个匹配段走，止点
+截到该段段尾；起点不在任何匹配段里的丢掉——那里不知道参考媒体到底有没有在放。
+参考里被放了两遍的一段，字幕也出两遍。只改时间，不改文字：SRT 的标签原样保留，
+ASS 的 override 标签与样式、WebVTT 的标记去掉。
+
+| 参数 | 默认值 | 说明 |
+| --- | ---: | --- |
+| `--timemap PATH` | `<输出>-timemap.json` | 时间映射位置 |
+| `--no-timemap` | 关闭 | 不写时间映射 |
+| `--subtitle PATH` | 无 | 参考媒体的字幕：SRT、VTT、ASS，或带文字字幕流的媒体文件（取第一条） |
+| `--subtitle-out PATH` | `<输出>-subtitle.srt` | 调轴后字幕的位置 |
+| `--subtitle-charenc ENC` | 无 | 既不是 UTF-8、又没有 BOM 的字幕文件的编码，例如 `GBK` |
+
+两个文件只在运行完成（或 `--scan-only`）时写；中断或失败的运行没有输出音频，
+也就不留指向它的映射。字幕在扫描开始之前读完，读不了立即报错。图形字幕（PGS、
+VobSub）不支持。`--scan-only` 照旧忽略 `--output-start`/`--output-end`，所以它的
+字幕按整段混音计时。
 
 ## 格式与声道兼容性
 
@@ -406,7 +441,9 @@ FFmpeg 解码、多媒体 ID 指纹索引、mono/stereo 路由、多声道下混
   除非混合音自身左右声道完全相同（见上文声道表）；
 - 与参考无关且高度居中的背景，也可能被激进清理误伤；
 - 当前只选择每个输入的第一个音频流；
-- 不保留多声道环绕布局或媒体元数据。
+- 不保留多声道环绕布局或媒体元数据；
+- 时间映射跟着扫描锚点走。指纹扫描（`auto` 在四小时以上选它）在漂移到约半秒之前
+  一直沿用同一个 offset，所以变速素材上它的映射与调轴后的字幕最多可差这么多。
 
 低置信度区间会直接通过，优先避免错误相消。如果输出背景残留较多，可先确认
 参考内容和偏移正确，再逐步提高 `--strength`。
@@ -425,6 +462,8 @@ audio-overlap-removal/
 │   ├── parallel.py        # 有界、保序的并行执行
 │   ├── pipeline.py        # 可独立调用的高层处理流程
 │   ├── result.py          # 运行结果文档
+│   ├── _timemap.py        # 参考媒体到输出音频的时间映射
+│   ├── _subtitle.py       # 按时间映射给字幕调轴
 │   ├── _version.py        # 包版本号的唯一来源
 │   └── cli.py             # 命令行参数与入口
 ├── test_audio_overlap_removal.py  # 算法、模块接口与 I/O 回归测试

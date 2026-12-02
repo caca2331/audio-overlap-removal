@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from ._version import __version__
-from .media import _probe_media_info
+from .media import _atomic_write_text, _probe_media_info
 from .models import (
     AlignmentSegment,
     _json_float,
@@ -249,15 +247,4 @@ class _RunResult:
             "chunks": self._chunks,
             "summary": self._summary(),
         }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(
-            dir=str(path.parent), prefix=path.name, suffix=".part"
-        )
-        try:
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
-                json.dump(payload, stream, indent=2, allow_nan=False)
-                stream.write("\n")
-            os.replace(temporary, path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+        _atomic_write_text(path, json.dumps(payload, indent=2, allow_nan=False) + "\n")

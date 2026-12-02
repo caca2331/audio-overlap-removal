@@ -251,13 +251,14 @@ first in most cases.
 
 ## Run log and result
 
-Every run writes three companion files beside the output audio, so the common
+Every run writes four companion files beside the output audio, so the common
 invocation needs no extra options:
 
 ```text
 clean.flac  →  clean-log.txt        Progress and diagnostics, flushed per line
                clean-result.json    Machine-readable record of the whole run
                clean-segments.json  Discovered segments, reusable with --segments
+               clean-timemap.json   Where the reference plays in clean.flac (see below)
 ```
 
 `--scan-only` writes no audio, so those files are named after the mixture
@@ -291,6 +292,48 @@ gain, measured reduction), and a summary. It is written even when a run is
 interrupted or fails, with `status` saying which. `--result-anchors full` adds
 every anchor, which reaches several MB on long media. See
 [`docs/diagnostics.md`](docs/diagnostics.md) for the schema.
+
+## Time map and retimed subtitles
+
+`clean-timemap.json` says where each matched span of the reference plays in
+the output audio. It uses two clocks: the output's seconds, and the reference
+media's own seconds, counted the way a player and the reference's subtitle
+files count them (an MKV audio delay is accounted for). Each matched segment
+carries a polyline of knots: a reference time `r` inside the segment plays at
+`interp(r, knots.reference, knots.axis)`, and the reverse works the same way.
+Each segment also records its `median_score`, left for you to threshold, and
+`cancelled`, the output spans that were actually cancelled rather than passed
+through at low confidence. After `--scan-only` the clock is the mixture's and
+there is no `cancelled`. The schema is in
+[`docs/diagnostics.md`](docs/diagnostics.md#9-时间映射与字幕调轴).
+
+Give the reference's subtitles to get them on the output's clock:
+
+```bash
+audio-overlap-removal stream.webm show.mkv clean.flac --subtitle show.ja.srt
+```
+
+This writes `clean-subtitle.srt`. A cue moves with the matched segment whose
+reference span holds its start and is cut at that segment's end. A cue that
+starts outside every segment is dropped: there, nobody knows whether the
+reference was playing at all. A stretch of the reference played twice yields
+its cues twice. Only the times change. SRT text keeps its tags; ASS overrides
+and styles and WebVTT markup are removed.
+
+| Option | Default | Description |
+| --- | ---: | --- |
+| `--timemap PATH` | `<output>-timemap.json` | Where the time map goes |
+| `--no-timemap` | Off | Write no time map |
+| `--subtitle PATH` | None | Reference subtitles: SRT, VTT, ASS, or media with a text subtitle stream (the first is used) |
+| `--subtitle-out PATH` | `<output>-subtitle.srt` | Where the retimed subtitles go |
+| `--subtitle-charenc ENC` | None | Encoding of a subtitle file that is not UTF-8 and has no byte-order mark, such as `GBK` |
+
+Both files are written only when the run completes, or after `--scan-only`:
+an interrupted or failed run leaves no output audio to map onto. The
+subtitles are read before the scan starts, so an unreadable file fails at
+once. Image subtitles (PGS, VobSub) are refused. `--scan-only` ignores
+`--output-start`/`--output-end`, as it always has, so its subtitles are timed
+on the whole mixture.
 
 ## Formats and channel layouts
 
@@ -462,7 +505,11 @@ extrapolates from actual index bytes per window and asserts an upper bound.
   left and right channels are exactly identical (see the channel table above);
 - Aggressive cleanup may damage unrelated, strongly centered background audio;
 - Only the first audio stream from each input is selected;
-- Surround layouts and media metadata are not preserved.
+- Surround layouts and media metadata are not preserved;
+- The time map follows the scan's anchors. The fingerprint scan (the `auto`
+  choice above four hours) keeps one offset until it drifts by about half a
+  second, so on speed-shifted media its map, and the retimed subtitles, can be
+  off by up to that much.
 
 Low-confidence regions pass through unchanged to avoid incorrect cancellation.
 If too much background remains, first verify that the reference content and
@@ -482,6 +529,8 @@ audio-overlap-removal/
 │   ├── parallel.py        # Bounded, order-preserving parallel execution
 │   ├── pipeline.py        # Independently callable high-level pipeline
 │   ├── result.py          # The run result document
+│   ├── _timemap.py        # The time map from the reference to the output
+│   ├── _subtitle.py       # Subtitle retiming through the time map
 │   ├── _version.py        # The single source of the package version
 │   └── cli.py             # Command-line options and entry point
 ├── test_audio_overlap_removal.py  # Algorithm, API, and I/O regressions

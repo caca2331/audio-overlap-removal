@@ -175,7 +175,7 @@ def _probe_audio(path: str) -> dict:
         "-select_streams",
         "a:0",
         "-show_entries",
-        "stream=channels,sample_rate,duration:format=duration",
+        "stream=channels,sample_rate,duration,start_time:format=duration,start_time",
         "-of",
         "json",
         str(media),
@@ -231,6 +231,98 @@ def _probe_media_info(path: str, media_id: str) -> dict:
         "channels": integer(stream.get("channels")),
         "size_bytes": Path(path).stat().st_size,
     }
+
+
+def _audio_start_delay(path: str) -> float:
+    """Seconds from the container's zero to the first audio sample.
+
+    Decoding from the start (no ``-ss``) puts the first audio sample at 0,
+    while a player, and any subtitle file made for the media, counts from the
+    container's start. The two differ when the audio stream starts late, as
+    with an MKV audio delay.
+    """
+    payload = _probe_audio(path)
+    stream_start = (payload.get("streams") or [{}])[0].get("start_time")
+    container_start = (payload.get("format") or {}).get("start_time")
+    try:
+        delay = float(stream_start) - float(container_start)
+    except (TypeError, ValueError):
+        return 0.0
+    return delay if np.isfinite(delay) else 0.0
+
+
+# FFmpeg converts only text to text; a bitmap stream would fail with a message
+# about encoders that says nothing about why.
+_BITMAP_SUBTITLE_CODECS = frozenset(
+    {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
+)
+
+
+def _subtitle_as_srt(path: str, charenc: str | None = None) -> tuple[str, str]:
+    """Return the codec and the SRT text of the first subtitle stream.
+
+    Subtitle files and media with subtitle streams go through the same FFmpeg
+    conversion, so one SRT reader serves every format FFmpeg understands.
+    """
+    media = Path(path)
+    if not media.is_file():
+        raise FileNotFoundError(f"Subtitle file does not exist: {path}")
+    probe = _run_media_command(
+        [
+            _tool("ffprobe"),
+            "-v",
+            "error",
+            "-select_streams",
+            "s:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "json",
+            str(media),
+        ],
+        text=True,
+    )
+    try:
+        streams = json.loads(probe.stdout).get("streams") or []
+    except (TypeError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"ffprobe returned invalid metadata for {path!r}.") from error
+    if not streams:
+        raise ValueError(f"No subtitle stream was found in {path!r}.")
+    codec = str(streams[0].get("codec_name") or "")
+    if codec in _BITMAP_SUBTITLE_CODECS:
+        raise ValueError(
+            f"{path!r} carries image subtitles ({codec}); only text subtitles "
+            f"can be retimed."
+        )
+    command = [_tool("ffmpeg"), "-nostdin", "-v", "error"]
+    if charenc:
+        command.extend(["-sub_charenc", charenc])
+    command.extend(["-i", str(media), "-map", "0:s:0", "-f", "srt", "pipe:1"])
+    result = _run_media_command(command)
+    stderr = result.stderr.decode(errors="replace")
+    # FFmpeg drops an undecodable cue with a warning and still exits 0, so a
+    # file in a legacy encoding would lose cues without failing.
+    if "Invalid UTF-8" in stderr:
+        raise ValueError(
+            f"{path!r} is not UTF-8 and has no byte-order mark; give its "
+            f"encoding with --subtitle-charenc (for example GBK or CP1252)."
+        )
+    return codec, result.stdout.decode("utf-8", errors="replace")
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Replace a text file only once the new content is completely written."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(
+        dir=str(path.parent), prefix=path.name, suffix=".part"
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def _audio_channel_count(path: str) -> int:
