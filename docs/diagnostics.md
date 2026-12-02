@@ -375,12 +375,15 @@ result 与 segments 都用 AOR 自己的约定描述匹配：offset 是混音时
 ### 9.3 字幕调轴
 
 - 读入：一律经 FFmpeg 转成 SRT（取第一条字幕流），所以字幕文件与带字幕流的媒体走
-  同一条路。在扫描之前读完。有 BOM 的照 BOM 读；FFmpeg 报 `Invalid UTF-8` 时报错并
-  提示 `--subtitle-charenc`——FFmpeg 自己只丢掉那一条、退出码仍是 0。图形字幕
-  （PGS、VobSub 等）报错。
+  同一条路。在扫描之前读完。有 BOM 的照 BOM 读。FFmpeg 解不了某一条（没有 BOM 又
+  不是 UTF-8 时的 `Invalid UTF-8`，`--subtitle-charenc` 给错时的 `Unable to recode`）
+  只丢掉那一条、退出码仍是 0，所以它的 stderr 里出现解码错误就报错：没给编码的提示
+  用 `--subtitle-charenc`，给了的提示查编码。图形字幕（PGS、VobSub 等）报错。
 - 文字的去留与 finesub 的 `read_subtitles` 一致：SRT 原样（标签保留）；其余格式
-  去掉 FFmpeg 转出来的 `<...>` 标签（ASS 的 override 与样式、WebVTT 的标记）；只有
-  空白的条目丢掉。ASS 的绘图行 FFmpeg 当文字转出，与 finesub 一样保留。
+  去掉 FFmpeg 转出来的 `<...>` 标签与 `{...}`（ASS 的 override 与样式、对齐标签
+  `{\an8}`、WebVTT 的标记）。所有格式都去掉空白行：条目内的空行（ASS 的 `\N\N`）
+  会让读 SRT 的程序在那里结束这一条、接着在下一行报错；只有空白的条目整条丢掉。
+  ASS 的绘图行 FFmpeg 当文字转出，与 finesub 一样保留。
 - 搬：每条按起点落在哪个段的参考区间（左闭右开）来搬，起止都经那段的节点映射；
   止点超出段尾的截到段尾；起点不在任何段里的丢掉；同一参考区间映射到几个段的各出
   一次。输出按轴的时间排序，重新编号，只改时间。日志记写了几条、丢了几条。

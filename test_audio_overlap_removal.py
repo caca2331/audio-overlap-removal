@@ -38,6 +38,7 @@ from audio_overlap_removal._subtitle import (
 from audio_overlap_removal._timemap import (
     _build_timemap,
     _MappedSegment,
+    _monotone_knots,
     _ProcessedOutput,
     _TimeMap,
 )
@@ -2989,6 +2990,37 @@ class TimeMapContractTests(unittest.TestCase):
         mapped_reference = np.interp(probe, mapped.axis, mapped.reference)
         self.assertLess(np.max(np.abs(mapped_reference - truth)), 0.005)
 
+    def test_end_knot_survives_a_backward_step_at_the_end(self) -> None:
+        # The last anchor's offset jumps so its reference time steps back:
+        # the end knot still pins the segment's end, replacing the interior
+        # knot it would duplicate after the running maximum.
+        axis, reference = _monotone_knots(
+            np.array([0.0, 10.0, 20.0, 30.0]), np.array([5.0, 15.0, 25.0, 24.0])
+        )
+        np.testing.assert_allclose(axis, [0.0, 10.0, 30.0])
+        np.testing.assert_allclose(reference, [5.0, 15.0, 25.0])
+
+    def test_segment_that_never_advances_is_left_out_with_a_warning(self) -> None:
+        # Offset grows one-for-one with the mixture: the reference time never
+        # moves, so the map could not be inverted.
+        stuck = AlignmentSegment(
+            10.0,
+            40.0,
+            0.0,
+            0.9,
+            anchor_times=(10.0, 20.0, 30.0, 40.0),
+            anchor_offsets=(0.0, 10.0, 20.0, 30.0),
+        )
+        healthy = AlignmentSegment(50.0, 80.0, 5.0, 0.9)
+        with self.assertLogs("audio_overlap_removal._timemap", "WARNING") as logs:
+            timemap = _build_timemap(
+                [stuck, healthy], reference_delay=0.0, processed=None
+            )
+
+        self.assertEqual(len(timemap.segments), 1)
+        self.assertAlmostEqual(timemap.segments[0].axis[0], 50.0)
+        self.assertIn("never advances", logs.output[0])
+
     def test_reference_delay_moves_the_reference_column_only(self) -> None:
         segment = AlignmentSegment(10.0, 70.0, 5.0, 0.9)
         plain = _build_timemap([segment], reference_delay=0.0, processed=None)
@@ -3150,14 +3182,24 @@ class SubtitleReadingTests(unittest.TestCase):
                 "Comment: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,not shown",
                 "Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,"
                 "{\\fad(200,200)\\pos(10,10)}moved",
+                # FFmpeg writes the alignment as SRT's {\an8}, and \N\N as an
+                # empty line that would end the cue for an SRT reader.
+                "Dialogue: 0,0:00:07.00,0:00:08.00,Default,,0,0,0,,"
+                "{\\an8}top\\N\\Nafter a blank",
                 "",
             ]
         )
         cues = self._load("in.ass", ass.encode("utf-8"))
         self.assertEqual(
             [(cue.start, cue.end, cue.text) for cue in cues],
-            [(1.0, 2.5, "Hi there\nline two"), (5.0, 6.0, "moved")],
+            [
+                (1.0, 2.5, "Hi there\nline two"),
+                (5.0, 6.0, "moved"),
+                (7.0, 8.0, "top\nafter a blank"),
+            ],
         )
+        for cue in cues:
+            self.assertNotIn("\n\n", cue.text)
 
     def test_vtt_loses_its_markup(self) -> None:
         cues = self._load(
@@ -3187,6 +3229,51 @@ class SubtitleReadingTests(unittest.TestCase):
             self._load("legacy.srt", body)
         cues = self._load("legacy.srt", body, charenc="GBK")
         self.assertEqual([cue.text for cue in cues], ["ok", "ok", "你好"])
+
+    def test_wrong_encoding_fails_instead_of_dropping_cues(self) -> None:
+        # 镕 is in GBK but not in GB2312: FFmpeg cannot recode that one cue,
+        # drops it and still exits 0.
+        body = "".join(
+            f"{index}\r\n00:00:{index:02d},000 --> 00:00:{index:02d},500\r\n"
+            f"{text}\r\n\r\n"
+            for index, text in enumerate(["你好", "镕铁"], start=1)
+        ).encode("gbk")
+        with self.assertRaisesRegex(ValueError, "cannot be read as GB2312"):
+            self._load("legacy.srt", body, charenc="GB2312")
+
+    def test_subtitle_stream_inside_a_media_file_is_read(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            audio = Path(directory, "audio.wav")
+            sf.write(audio, np.zeros(16_000, dtype=np.float32), 8_000)
+            subtitle = Path(directory, "in.srt")
+            subtitle.write_text(
+                "1\n00:00:00,500 --> 00:00:01,500\nembedded\n", encoding="utf-8"
+            )
+            media = Path(directory, "movie.mkv")
+            _run_media_command(
+                [
+                    _tool("ffmpeg"),
+                    "-v",
+                    "error",
+                    "-i",
+                    str(audio),
+                    "-i",
+                    str(subtitle),
+                    "-map",
+                    "0:a",
+                    "-map",
+                    "1:s",
+                    "-c:a",
+                    "flac",
+                    "-c:s",
+                    "srt",
+                    str(media),
+                ]
+            )
+            cues = _load_subtitles(str(media))
+
+        self.assertEqual([(cue.start, cue.end, cue.text) for cue in cues],
+                         [(0.5, 1.5, "embedded")])
 
     def test_image_subtitles_are_refused(self) -> None:
         probe = json.dumps({"streams": [{"codec_name": "hdmv_pgs_subtitle"}]})
@@ -3221,7 +3308,7 @@ class TimeOutputLifecycleTests(unittest.TestCase):
     ) -> None:
         subtitle = Path(directory, "ref.srt")
         subtitle.write_text(
-            "1\n00:00:02,000 --> 00:00:03,000\ninside\n\n"
+            "1\n00:00:10,000 --> 00:00:11,000\ninside\n\n"
             "2\n00:00:40,000 --> 00:00:41,000\noutside\n",
             encoding="utf-8",
         )
@@ -3237,7 +3324,7 @@ class TimeOutputLifecycleTests(unittest.TestCase):
             ]
         )
         segment = AlignmentSegment(10.0, 30.0, 5.0, 0.9)
-        cues = [_Cue(2.0, 3.0, "inside"), _Cue(40.0, 41.0, "outside")]
+        cues = [_Cue(10.0, 11.0, "inside"), _Cue(40.0, 41.0, "outside")]
         with (
             patch("audio_overlap_removal.cli.scan_reference", return_value=[segment]),
             patch(
@@ -3293,9 +3380,59 @@ class TimeOutputLifecycleTests(unittest.TestCase):
         self.assertEqual(payload["axis"], "output")
         self.assertEqual(payload["origin_in_mixture"], 8.0)
         self.assertEqual(payload["segments"][0]["cancelled"], [[2.0, 22.0]])
-        # Reference 2 s plays at mixture 7 s... which is outside the segment
-        # (10-30), so only a cue inside reference 5-25 s survives.
-        self.assertEqual(subtitles, [])
+        # Reference 10 s plays at mixture 15 s, output 7 s; reference 40 s is
+        # beyond the segment's reference span (5-25 s).
+        self.assertEqual(subtitles, [(7.0, 8.0, "inside")])
+
+    def test_unreadable_subtitles_fail_before_the_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            args = _build_parser().parse_args(
+                [
+                    "mixture.wav",
+                    "reference.wav",
+                    str(Path(directory, "clean.flac")),
+                    "--subtitle",
+                    "bad.srt",
+                    "--no-log",
+                    "--no-result",
+                ]
+            )
+            with (
+                patch("audio_overlap_removal.cli.scan_reference") as scan,
+                patch(
+                    "audio_overlap_removal.cli._load_subtitles",
+                    side_effect=ValueError("not UTF-8"),
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "not UTF-8"):
+                    _run_cli(args)
+        scan.assert_not_called()
+
+    def test_segments_from_a_file_still_get_both(self) -> None:
+        def process(*_args: object, **kwargs: object) -> None:
+            processed = kwargs["_processed"]
+            processed.written_start = 0.0
+            processed.written_end = 40.0
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory, "seg.json")
+            source.write_text(
+                json.dumps([_segment_to_dict(AlignmentSegment(10.0, 30.0, 5.0, 0.9))]),
+                encoding="utf-8",
+            )
+            output = Path(directory, "clean.flac")
+            self._run(
+                directory,
+                str(output),
+                "--segments",
+                str(source),
+                "--no-result",
+                process_effect=process,
+            )
+            self.assertTrue(Path(directory, "clean-timemap.json").is_file())
+            subtitles = _read_srt(Path(directory, "clean-subtitle.srt"))
+
+        self.assertEqual(subtitles, [(15.0, 16.0, "inside")])
 
     def test_scan_only_writes_both_on_the_mixture_axis(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -3340,11 +3477,79 @@ class TimeOutputLifecycleTests(unittest.TestCase):
         self.assertEqual(subtitles, [(11.0, 12.0, "early")])
 
     def test_subtitle_options_need_a_subtitle(self) -> None:
-        args = _build_parser().parse_args(
-            ["mixture.wav", "reference.wav", "out.flac", "--subtitle-out", "x.srt"]
+        for option in (("--subtitle-out", "x.srt"), ("--subtitle-charenc", "GBK")):
+            with self.subTest(option=option[0]):
+                args = _build_parser().parse_args(
+                    ["mixture.wav", "reference.wav", "out.flac", *option]
+                )
+                with self.assertRaisesRegex(ValueError, "need --subtitle"):
+                    _run_cli(args)
+
+    @unittest.skipUnless(_HAS_FFMPEG, "FFmpeg is required for processing.")
+    def test_processing_reports_what_it_cancelled_and_wrote(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            mixture_path, reference_path, _, _ = _write_drifting_fixture(
+                Path(directory), 8_000, 2.0
+            )
+            # The second segment's offset is 7 s wrong, beyond what momentum
+            # and the widened retry search, so its chunks pass through.
+            source = Path(directory, "seg.json")
+            source.write_text(
+                json.dumps(
+                    [
+                        _segment_to_dict(AlignmentSegment(4.0, 12.0, 2.0, 0.9)),
+                        _segment_to_dict(AlignmentSegment(12.0, 20.0, 9.0, 0.4)),
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            subtitle = Path(directory, "ref.srt")
+            subtitle.write_text(
+                "1\n00:00:06,000 --> 00:00:07,000\ncue\n", encoding="utf-8"
+            )
+            args = _build_parser().parse_args(
+                [
+                    mixture_path,
+                    reference_path,
+                    str(Path(directory, "clean.wav")),
+                    "--segments",
+                    str(source),
+                    "--chunk",
+                    "4",
+                    "--sample-rate",
+                    "8000",
+                    "--workers",
+                    "2",
+                    "--output-start",
+                    "2",
+                    "--output-end",
+                    "23",
+                    "--subtitle",
+                    str(subtitle),
+                    "--no-log",
+                    "--no-result",
+                ]
+            )
+            try:
+                _run_cli(args)
+            finally:
+                DiagnosticOutputTests._release_log_file()
+            payload = json.loads(
+                Path(directory, "clean-timemap.json").read_text(encoding="utf-8")
+            )
+            subtitles = _read_srt(Path(directory, "clean-subtitle.srt"))
+
+        self.assertEqual(payload["axis"], "output")
+        self.assertEqual(payload["origin_in_mixture"], 2.0)
+        self.assertEqual(
+            [segment["cancelled"] for segment in payload["segments"]],
+            [[[2.0, 10.0]], []],
         )
-        with self.assertRaisesRegex(ValueError, "need --subtitle"):
-            _run_cli(args)
+        # Reference 6 s: mixture 8 s in the first segment, and mixture 15 s
+        # in the second, whose (wrong) offset the map reports as declared.
+        self.assertEqual(
+            subtitles, [(6.0, 7.0, "cue"), (13.0, 14.0, "cue")]
+        )
 
 
 @unittest.skipUnless(_HAS_FFMPEG, "FFmpeg is required for the scan.")

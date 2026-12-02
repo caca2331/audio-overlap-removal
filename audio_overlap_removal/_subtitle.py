@@ -16,6 +16,8 @@ _TIMING_RE = re.compile(
     r"^\s*(\d+):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d+):(\d{2}):(\d{2})[,.](\d{3})"
 )
 _TAG_RE = re.compile(r"<[^>]*>")
+# FFmpeg writes an ASS alignment override in SRT's own {\an8} form.
+_OVERRIDE_RE = re.compile(r"\{[^}]*\}")
 
 
 @dataclass(frozen=True)
@@ -55,14 +57,14 @@ def _clean_text(text: str, codec: str) -> str:
 
     An SRT keeps its tags as written. Every other format has its markup
     stripped: FFmpeg renders ASS overrides and styles, and what WebVTT markup
-    it keeps, as SRT tags that were never in the source text.
+    it keeps, as SRT tags (and SRT's ``{\\anN}``) that were never in the
+    source text. Blank lines go in every format: one inside a cue (an ASS
+    ``\\N\\N``) would end the cue for an SRT reader, which then fails on the
+    line after it, and a whitespace-only cue carries nothing.
     """
     if codec != "subrip":
-        text = _TAG_RE.sub("", text)
-    # Whitespace-only lines (a fansub's cue holding one space) carry nothing.
-    return "\n".join(line.rstrip() for line in text.strip().split("\n")).strip(
-        " \t\n　"
-    )
+        text = _OVERRIDE_RE.sub("", _TAG_RE.sub("", text))
+    return "\n".join(line.rstrip() for line in text.split("\n") if line.strip())
 
 
 def _load_subtitles(path: str, charenc: str | None = None) -> list[_Cue]:

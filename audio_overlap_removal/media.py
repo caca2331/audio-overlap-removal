@@ -300,9 +300,14 @@ def _subtitle_as_srt(path: str, charenc: str | None = None) -> tuple[str, str]:
     command.extend(["-i", str(media), "-map", "0:s:0", "-f", "srt", "pipe:1"])
     result = _run_media_command(command)
     stderr = result.stderr.decode(errors="replace")
-    # FFmpeg drops an undecodable cue with a warning and still exits 0, so a
-    # file in a legacy encoding would lose cues without failing.
-    if "Invalid UTF-8" in stderr:
+    # FFmpeg drops a cue it cannot decode with an error message and still
+    # exits 0, so a file in another encoding would silently lose cues.
+    if "Error decoding subtitles" in stderr or "Unable to recode" in stderr:
+        if charenc:
+            raise ValueError(
+                f"Some cues of {path!r} cannot be read as {charenc}; check "
+                f"--subtitle-charenc."
+            )
         raise ValueError(
             f"{path!r} is not UTF-8 and has no byte-order mark; give its "
             f"encoding with --subtitle-charenc (for example GBK or CP1252)."
