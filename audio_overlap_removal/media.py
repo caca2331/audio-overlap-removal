@@ -301,8 +301,13 @@ def _subtitle_as_srt(path: str, charenc: str | None = None) -> tuple[str, str]:
     result = _run_media_command(command)
     stderr = result.stderr.decode(errors="replace")
     # FFmpeg drops a cue it cannot decode with an error message and still
-    # exits 0, so a file in another encoding would silently lose cues.
-    if "Error decoding subtitles" in stderr or "Unable to recode" in stderr:
+    # exits 0, so a file in another encoding would silently lose cues. The
+    # libavcodec messages are stable across versions; the CLI's own wording
+    # ("Error decoding subtitles") only exists from FFmpeg 7.
+    if any(
+        marker in stderr
+        for marker in ("Invalid UTF-8", "Unable to recode", "Error decoding subtitles")
+    ):
         if charenc:
             raise ValueError(
                 f"Some cues of {path!r} cannot be read as {charenc}; check "
