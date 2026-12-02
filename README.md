@@ -510,6 +510,12 @@ extrapolates from actual index bytes per window and asserts an upper bound.
   choice above four hours) keeps one offset until it drifts by about half a
   second, so on speed-shifted media its map, and the retimed subtitles, can be
   off by up to that much.
+- A reference whose audio stream starts later than its container (an MKV with
+  delayed audio) is scanned on the audio stream's clock but cancelled on the
+  container's, so the cancellation starts that delay away from the scanned
+  offset. The per-chunk re-measure recovers up to about two seconds; a longer
+  delay can leave such a reference uncancelled. Remux it with the delay
+  removed first.
 
 Low-confidence regions pass through unchanged to avoid incorrect cancellation.
 If too much background remains, first verify that the reference content and
