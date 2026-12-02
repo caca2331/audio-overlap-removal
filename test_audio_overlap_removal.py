@@ -2883,9 +2883,11 @@ def _write_playback_fixture(
     sr: int = 8_000,
     reference_sec: float = 240.0,
     mixture_sec: float = 230.0,
+    rate: float = 1.0,
 ) -> tuple[str, str]:
     """A mixture that plays reference spans ``(mixture_start, mixture_end,
-    reference_start)`` over unrelated foreground noise."""
+    reference_start)`` over unrelated foreground noise, ``rate`` reference
+    seconds per mixture second."""
     rng = np.random.default_rng(7)
     reference = _textured_noise(rng, reference_sec, sr)
     reference *= 0.1 / np.std(reference)
@@ -2894,8 +2896,10 @@ def _write_playback_fixture(
     for mixture_start, mixture_end, reference_start in sections:
         first = int(round(mixture_start * sr))
         last = int(round(mixture_end * sr))
-        source = int(round(reference_start * sr))
-        mixture[first:last] += 0.8 * reference[source : source + last - first]
+        positions = reference_start * sr + rate * np.arange(last - first)
+        mixture[first:last] += 0.8 * np.interp(
+            positions, np.arange(len(reference)), reference
+        ).astype(np.float32)
     mixture_path = Path(directory, "mixture.wav")
     reference_path = Path(directory, "reference.wav")
     sf.write(mixture_path, mixture, sr, subtype="FLOAT")
@@ -3427,6 +3431,43 @@ class SubtitleRetimeIntegrationTests(unittest.TestCase):
             # The cut follows the segment end the scan found, which is only
             # as sharp as the scan step.
             self.assertLessEqual(abs(item.end - section_end), _BOUNDARY_MARGIN_SEC)
+
+    def test_steady_speed_change_is_followed(self) -> None:
+        # 0.05% faster playback drifts 0.2 s over this section; a single
+        # offset would put the far end that far off. The correlation scan
+        # measures every anchor and so tracks it. (The fingerprint scan
+        # keeps one offset until it drifts by about half a second; see the
+        # README's known limitations.)
+        rate = 1.0005
+        mixture_start, mixture_end, reference_start = 30.0, 430.0, 20.0
+        with tempfile.TemporaryDirectory() as directory:
+            mixture_path, reference_path = _write_playback_fixture(
+                Path(directory),
+                ((mixture_start, mixture_end, reference_start),),
+                sr=4_000,
+                reference_sec=460.0,
+                mixture_sec=460.0,
+                rate=rate,
+            )
+            segments = scan_reference(
+                mixture_path, reference_path, scan_mode="correlation", workers=2
+            )
+        timemap = _build_timemap(segments, reference_delay=0.0, processed=None)
+        first = reference_start + _BOUNDARY_MARGIN_SEC
+        last = reference_start + (mixture_end - mixture_start) * rate
+        cues = [
+            _Cue(float(start), float(start) + 2.0, f"cue {start}")
+            for start in np.arange(first, last - _BOUNDARY_MARGIN_SEC - 2.0, 10.0)
+        ]
+        placed, unplaced = _retime_cues(cues, timemap)
+
+        self.assertEqual(unplaced, 0)
+        self.assertEqual(len(placed), len(cues))
+        for cue, item in zip(cues, placed):
+            truth = mixture_start + (cue.start - reference_start) / rate
+            self.assertLessEqual(abs(item.start - truth), 0.02, cue.text)
+            # The cue's length shrinks with the faster playback.
+            self.assertLessEqual(abs(item.end - (truth + 2.0 / rate)), 0.02)
 
     def test_delayed_reference_audio_is_matched_on_the_container_clock(self) -> None:
         delay = 0.5
