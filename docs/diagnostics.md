@@ -288,7 +288,7 @@ JSONL 的唯一优势是中断可见，而这条职责已由日志承担且做�
 | `cli.py` | 选项重整；`_sidecar_path` 推导默认路径；构造 `_RunResult` 并在 `finally` dump；2 处 `print` → logger |
 | `media.py` | `_probe_audio` 结果供 result；FFmpeg 命令行 `logger.debug` |
 | `pyproject.toml` | version 改 dynamic |
-| `README*.md` / `CLAUDE.md` | 同步 |
+| `README*.md` / `AGENTS.md` | 同步 |
 
 ## 6. 破坏性变更（按项目约定不留兼容路径）
 

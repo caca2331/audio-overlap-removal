@@ -645,7 +645,7 @@ WARNING 后退回分段与邻块先验。缺探针（或被剔除）的块原来
 
 ## 待处理：时间映射暴露的两个对齐问题（2026-12-01）
 
-时间映射与字幕调轴（`_timemap.py`、`_subtitle.py`）把扫描的锚点直接交给下游，两个原本被消除阶段掩盖的问题因此看得见了。都没修；修之前按 `CLAUDE.md` 前后各跑一次 `experiments/artifact-bench/`。
+时间映射与字幕调轴（`_timemap.py`、`_subtitle.py`）把扫描的锚点直接交给下游，两个原本被消除阶段掩盖的问题因此看得见了。都没修；修之前按 `AGENTS.md` 前后各跑一次 `experiments/artifact-bench/`。
 
 ### 指纹扫描跟不上一个 hop 以内的漂移
 
