@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-16
+
+Reference subtitles can now follow the cleaned audio: every run writes a time
+map from the reference's clock to the output's, and `--subtitle` retimes the
+reference's subtitles onto the output. Every run therefore writes one more
+file next to the output (`--no-timemap` drops it).
 
 - Every run now also writes `<output>-timemap.json` (`--timemap PATH` moves
   it, `--no-timemap` drops it): each matched segment as knots from the
