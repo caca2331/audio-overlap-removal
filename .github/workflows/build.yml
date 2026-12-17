@@ -30,7 +30,9 @@ jobs:
         include:
           - os: windows-latest
             tag: windows-x86_64
-          - os: macos-14
+          # macos-latest is Apple Silicon; a pinned image retires under the
+          # workflow (macos-14 did in 2026-12 and the job never started).
+          - os: macos-latest
             tag: macos-arm64
     steps:
       - uses: actions/checkout@v7
